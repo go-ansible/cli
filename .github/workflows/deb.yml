@@ -1,9 +1,11 @@
 name: deb
 
-# Builds statically linked .deb packages for the 64-bit Ubuntu
-# architectures and attaches them to the GitHub release on version tags.
-# 32-bit targets are omitted because the dependency modules currently fail
-# to compile there (a 60s time.Duration constant overflows int).
+# Builds statically linked .deb packages and attaches them to the GitHub
+# release on version tags. Only amd64 is enabled by default: other 64-bit
+# architectures can be added to the matrix below, but they cannot be tested
+# here and there is no known demand for them. 32-bit targets are omitted
+# because the dependency modules currently fail to compile there (a 60s
+# time.Duration constant overflows int).
 # Packages are pure data + CGO_ENABLED=0 Go binaries (no libc), and are
 # compressed with xz so dpkg >= 1.17 (Ubuntu 16.04) can install them.
 
@@ -28,11 +30,13 @@ jobs:
       matrix:
         include:
           - { goarch: amd64, debarch: amd64 }
-          - { goarch: arm64, debarch: arm64 }
-          - { goarch: ppc64le, debarch: ppc64el }
-          - { goarch: s390x, debarch: s390x }
-          - { goarch: riscv64, debarch: riscv64 }
-          - { goarch: loong64, debarch: loong64 }
+          # Other architectures can be enabled the same way, but I cannot
+          # verify that they work and do not know who would need them.
+          # - { goarch: arm64, debarch: arm64 }
+          # - { goarch: ppc64le, debarch: ppc64el }
+          # - { goarch: s390x, debarch: s390x }
+          # - { goarch: riscv64, debarch: riscv64 }
+          # - { goarch: loong64, debarch: loong64 }
     steps:
       - uses: actions/checkout@v7
         with:
