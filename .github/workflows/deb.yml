@@ -1,0 +1,133 @@
+name: deb
+
+# Builds statically linked .deb packages for the 64-bit Ubuntu
+# architectures and attaches them to the GitHub release on version tags.
+# 32-bit targets are omitted because the dependency modules currently fail
+# to compile there (a 60s time.Duration constant overflows int).
+# Packages are pure data + CGO_ENABLED=0 Go binaries (no libc), and are
+# compressed with xz so dpkg >= 1.17 (Ubuntu 16.04) can install them.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+  GOOS: linux
+
+jobs:
+  build:
+    name: deb (${{ matrix.debarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goarch: amd64, debarch: amd64 }
+          - { goarch: arm64, debarch: arm64 }
+          - { goarch: ppc64le, debarch: ppc64el }
+          - { goarch: s390x, debarch: s390x }
+          - { goarch: riscv64, debarch: riscv64 }
+          - { goarch: loong64, debarch: loong64 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Determine versions
+        id: version
+        run: |
+          set -euo pipefail
+          tag=$(git describe --tags --exact-match 2>/dev/null || true)
+          if [[ "$tag" == v* ]]; then
+            deb_version="${tag#v}"
+          else
+            deb_version="0.0.0~git$(date -u +%Y%m%d).$(git rev-parse --short HEAD)"
+          fi
+          deb_version="${deb_version//-/\~}"
+          echo "deb=${deb_version}" >> "$GITHUB_OUTPUT"
+          echo "string=$(git describe --tags --always --dirty 2>/dev/null || echo dev)" >> "$GITHUB_OUTPUT"
+
+      - name: Build binaries and .deb
+        env:
+          GOARCH: ${{ matrix.goarch }}
+          DEB_ARCH: ${{ matrix.debarch }}
+          DEB_VERSION: ${{ steps.version.outputs.deb }}
+          VERSION_STRING: ${{ steps.version.outputs.string }}
+        run: |
+          set -euo pipefail
+          umask 022
+          pkg="dist/go-ansible_${DEB_VERSION}_${DEB_ARCH}"
+          mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/doc/go-ansible"
+          for dir in ./cmd/*/; do
+            bin=$(basename "$dir")
+            go build -trimpath -buildvcs=true \
+              -ldflags="-s -w -X github.com/go-ansible/cli/internal/version.Version=${VERSION_STRING}" \
+              -o "$pkg/usr/bin/$bin" "./cmd/$bin"
+          done
+          cp LICENSE "$pkg/usr/share/doc/go-ansible/copyright"
+          cat > "$pkg/DEBIAN/control" <<EOF
+          Package: go-ansible
+          Version: ${DEB_VERSION}
+          Architecture: ${DEB_ARCH}
+          Maintainer: $(git log -1 --format='%an <%ae>')
+          Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
+          Section: admin
+          Priority: optional
+          Homepage: https://github.com/go-ansible
+          Recommends: ca-certificates
+          Conflicts: ansible, ansible-core
+          Replaces: ansible, ansible-core
+          Description: pure-Go port of the Ansible CLI tools
+           Static Go binaries providing ansible-playbook, ansible, ansible-vault,
+           ansible-galaxy, ansible-inventory, ansible-pull, ansible-doc,
+           ansible-config and ansible-console.
+          EOF
+          (cd "$pkg" && find usr -type f -exec md5sum {} + > DEBIAN/md5sums)
+          chmod 0644 "$pkg/DEBIAN/control" "$pkg/DEBIAN/md5sums"
+          dpkg-deb --root-owner-group -Zxz --build "$pkg" \
+            "dist/go-ansible_${DEB_VERSION}_${DEB_ARCH}.deb"
+          dpkg-deb --info "dist/go-ansible_${DEB_VERSION}_${DEB_ARCH}.deb"
+          file "$pkg"/usr/bin/*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb-${{ matrix.debarch }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: deb-*
+          merge-multiple: true
+
+      - name: Publish .deb files to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.deb \
+              -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.deb \
+              -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          fi
