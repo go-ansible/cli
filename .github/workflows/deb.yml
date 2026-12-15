@@ -7,7 +7,9 @@ name: deb
 # because the dependency modules currently fail to compile there (a 60s
 # time.Duration constant overflows int).
 # Packages are pure data + CGO_ENABLED=0 Go binaries (no libc), and are
-# compressed with xz so dpkg >= 1.17 (Ubuntu 16.04) can install them.
+# compressed with zstd: Ubuntu 16.04+ can install zstd-compressed packages
+# (dpkg 1.18.4ubuntu1.7 backported decompression support), and Ubuntu 18.04+
+# can also build them.
 
 on:
   push:
@@ -98,7 +100,7 @@ jobs:
           EOF
           (cd "$pkg" && find usr -type f -exec md5sum {} + > DEBIAN/md5sums)
           chmod 0644 "$pkg/DEBIAN/control" "$pkg/DEBIAN/md5sums"
-          dpkg-deb --root-owner-group -Zxz --build "$pkg" \
+          dpkg-deb --root-owner-group -Zzstd --build "$pkg" \
             "dist/go-ansible_${DEB_VERSION}_${DEB_ARCH}.deb"
           dpkg-deb --info "dist/go-ansible_${DEB_VERSION}_${DEB_ARCH}.deb"
           file "$pkg"/usr/bin/*
